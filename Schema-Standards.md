@@ -1,21 +1,26 @@
-# Schema Standards
+# Orientation
 
-`myway.pl` is the enhanced Flyway-compatible Perl script used to deploy Production database updates.  Flyway functionality is extended with the addition of support for enhanced metadata, provision of backup and recovery functionality, support for multiple schema types, and implementation of more comprehensive and reliable MySQL support.
+`myway` is an enhanced Flyway-compatible* set of tools which may be used to manage database schema migrations.  Functionality offered by Flyway is further extended by the addition of support for enhanced metadata, provision of backup and recovery functionality, support for multiple schema types, and implementation of more comprehensive and reliable MySQL support (compared to Flyway 3.x).
 
-The main known incompatibilities are that the `myway` dbtools only support MySQL and Vertica (rather than being largely database-agnostic as Flyway is), and that the `checksum` field in the Flyway `schema_version` table is always set to zero: in this case because the value Flyway uses is derived from its internal data-structures in a way which is highly impractical to reproduce in any non-identical (non-Java) system.
+The main known discrepancies are that the `myway` tools support only MySQL and Vertica at this point in time (whereas Flyway is largely database-agnostic), and that the `checksum` field in the Flyway-compatible `schema_version` table is always set to zero when a schema is deployed via `myway`: in this case, because the value Flyway uses is derived from Java's internal data-structures in a way which would be highly impractical to reproduce in any other language.
 
-Database deployments and updates are performed from FlywayDB-compatible schema files with (broadly optional) additional metadata which can be placed alongside applicable files (for dedicated Stored Procedure files) or as in-line comments at the top of schema files.
+Database deployments and updates are performed from FlywayDB-compatible schema files with (broadly optional) additional metadata statements expressed in the form of SQL comments which can be placed alongside the applicable files (for dedicated Stored Procedure definitions) or as in-line comments at the top of schema files.
+
+* `myway` inherits Flyway's schema-naming conventions and uses the same in-database metadata table, but has a completely different command-line interface.
+
+# Schema Naming & Directory Layout Standards
 
 The suggested layout for a `myway`-compatible directory hierarchy is as follows:
 
 ```
 schema/
     <database_name>/
-        <schema_files...><version>.ddl.sql
-        <schema_files...><version>.dml.sql
-        <schema_files...><version>.dcl.sql
-        <schema_files...><version>.environment.dml.sql
-        <schema_files...><version>.not-environment.dml.sql
+        <version>__<schema_file_description>.ddl.sql
+        <version>__<schema_file_description>.dml.sql
+        <version>__<schema_file_description>.dcl.sql
+        <version>__<schema_file_description>.environment.dml.sql
+        <version>__<schema_file_description>.not-environment.dml.sql
+        ...
 ```
 
 Stored Procedures may be stored in one of two ways.  The suggested method - albeit one which doesn't work well when using `git` on Windows due to symlink-handling deficiencies - is to store versioned directories, as follows:
@@ -24,7 +29,8 @@ Stored Procedures may be stored in one of two ways.  The suggested method - albe
 procedures/
     <database_name>-<version>[-r<revision>]/
         <database_name>.metadata
-        <procedure_names...>.sql
+        <procedure_name>.sql
+        ...
 ```
 ... or:
 ```
@@ -32,11 +38,12 @@ procedures/
     <database_name>/
         <version>[-r<revision>]/
             <database_name>.metadata
-            <procedure_names...>.sql
+            <procedure_name>.sql
+            ...
 ```
-... the latter making the (optional) symlinks cleaner by not incorporating the name of the database in the path.
+... the latter making the (optional) symlinks clearer by omitting the name of the database from the path.
 
-This approach allows for a large number of identically-versioned Stored Procedure definitions to exist, whilst also allowing for data to be reproduced only when changed.  For example:
+This approach allows for a large number of identically-versioned Stored Procedure definitions to exist, whilst also allowing for data to be duplicated only when updated.  For example:
 
 ```
 procedures/
@@ -58,7 +65,7 @@ procedures/
             permuser.sql
 ```
 
-... where, for each version or revision, a given Stored Procedure definition is either a file which is a symlink to the last concrete text-file or the same name or a new text-file which differs from the target of the file of the same name in the immediately prior-versioned directory.  This has the significant benefit of providing an at-a-glance view of when a given file was last materially changed - from the `v1.2` directory above, we can see that the `dropuser.sql` file has not been altered since its creation at `v1.0`
+... where, for each version or revision, a given Stored Procedure file is either a symlink to the last concrete text-file of the same name, or a new text-file which differs from the file of the same name in the immediately prior version directory.  This has the significant benefit of providing an at-a-glance view of when a given file was last materially changed - from the `v1.2` directory above, we can see that the `dropuser.sql` file has not been altered since its creation at `v1.0`, that `permuser.sql` is a new addition in `v1.2`, etc.
 
 Alternatively, where symlink management is undesirable then the following 'squashed' layout can be used - this entails storing only the latest Stored Procedure versions and relying on a version-control system (such as `git`) to maintain non-current versions:
 
@@ -66,16 +73,31 @@ Alternatively, where symlink management is undesirable then the following 'squas
 procedures/
     <database_name>/
          <database_name>.metadata
-         <procedure_names...>[-r<revision>].sql
+         <procedure_name>[-r<revision>].sql
+         ...
 ```
 
 ... although this makes it significantly more difficult to visualise what changes have occurred over time, and moves away from the Flyway schema-migration concept of having a sequence of schema files which can be applied to migrate from any point to any later point - and is only possible because Stored Procedures do not themselves contain data which would be lost if they are dropped and re-created.
 
-Schema files consist of SQL statements which directly affect the database, sub-divided into **DDL** changes (e.g. changes to the structure of the tables which make up the database), **DML** changes (e.g. changes to the data within the tables of the database only), and **DCL** changes (e.g. user-level privilege grants, etc.).  The exception to this guideline is for base- or initialiser- schema files, which may be used to create the initial database from scratch.  In such cases, the schema file ***MAY*** take the form of `mysqldump` output, and therefore can contain both DML and DDL changes - although this is discouraged and deprecated, with the `restore` option below providing a much better alternative.  If creating an initialiser schema-file from an existing database, then the `mysqldump` "`--no-data`"/"`-d`" option ***SHOULD*** be used to output DDL only without associated content.  This separation of DML and DDL allows for a fresh database schema to be created and brought up to date without the requirement to simultaneously insert data which may slow further updates and may only be necessary when migrating databases with pre-existing data.
+## Schema Files
+
+Schema files consist of SQL statements which directly affect the database, sub-divided into **DDL** changes (e.g. changes to the structure of the tables which make up the database), **DML** changes (e.g. changes only to the data within the tables of the database), and **DCL** changes (e.g. user-level privilege grants, etc.).  In addition there are 'baseline' or 'initialiser' schema files (which may be used to create the initial database from scratch) and 'placeholder' or 'migration' schema files, which may be used to advanced the current metadata version to a a specified higher value.  
+
+A baseline schema file ***MAY*** take the form of unaltered `mysqldump` output, and can therefore contain both DML and DDL statements - although this is approach is now discouraged, with the `restore` option below providing a much better alternative.  If creating a baseline schema-file from an existing database, then the `mysqldump` "`--no-data`"/"`-d`" option ***SHOULD*** be used to output only DDL without associated content.  Maintaining this separation of DML and DDL allows for a fresh database schema to be created and migrated so as to be current without the requirement to simultaneously insert data, which may slow the process (when the quantity of data is large) and not always be necessary when performing migration on databases with pre-existing data.
 
 ## Schema File Naming
 
-Schema files ***MUST*** be named in a Flyway-compatible manner: '`V<version>__<description>[.[not-]environment][.(dml|ddl)].sql`'.  The file names ***SHOULD*** consist solely of lower-case ASCII characters matching class '`[a-z0-9-_]`' except for the initial '`V`' character, and ***MUST NOT*** contain spaces or double-underscores, other than the double-underscore delimiter following the final version number.  Multiple version numbers (e.g. '`V<version>__V<version>__<description>.sql`') are permitted only for placeholder files with no SQL content - these files ***MUST*** contain version metadata in an initial comment, and ***MUST*** specify exactly two versions in total.  Metadata allows for schema-files to be targeted at a specific environment, and the name of this environment ***MAY*** be incorporated for cosmetic clarity.  The '`<version>`' component ***SHOULD*** consist solely of digits from zero to nine, with full-stops as separators (although any string which results in the intended ordering when version-sorted and which doesn't contain the double-underscore sequence '`__`' is technically valid).  By convention, existing schema use semantic version numbers starting at '`0`', then moving to '`0.1`' and incrementing the second digit thereafter (with '`0.9`' progressing to '`0.10`'), but fixes to a schema can break into further hotfix digits, e.g. '`0.8.1`'.
+Schema files ***MUST*** be named in a Flyway-compatible manner:
+```
+V<version>__<description>[.[not-]environment][.(dml|ddl)].sql
+```
+Except for the initial '`V`' character, file names ***SHOULD*** consist solely of lower-case ASCII characters matching class '`[a-z0-9-_]`' and they ***MUST NOT*** contain spaces or double-underscores, other than the double-underscore delimiter following a version number.
+
+Multiple version numbers (e.g. '`V<version>__V<version>__<description>.sql`') are permitted only for placeholder/migration files with no SQL content - these files ***MUST*** contain version metadata in an initial comment, and ***MUST*** specify exactly two versions.
+
+Metadata allows for schema-files to be targeted at a specific environment, and the name of this environment ***MAY*** be incorporated for cosmetic clarity, but is not further processed.
+
+The '`<version>`' component ***SHOULD*** consist solely of digits from zero to nine, with full-stops as separators (although any string which results in the intended ordering when version-sorted and which doesn't contain the double-underscore sequence '`__`' is technically valid).  By convention, existing schema use semantic version numbers starting at '`0`', then moving to '`1.1`' and incrementing the second digit thereafter (with '`1.9`' progressing to '`1.10`'), whilst fixes to an existing schema can break into further 'hotfix' digits, such as '`1.8.1`' (the first hotfix to the eighth step required to attain overall database schema-version one).
 
 There are two approaches to naming - the suggested scheme is to omit trailing numerical components with value zero, whereas legacy naming includes all numerical components to result in broadly fixed-width display.
 
